@@ -7,7 +7,7 @@ import { fechaHoraLarga, fechaLarga, pesos, tituloObra } from "@/lib/formato";
 const servicio = { rol: "servicio" } as const;
 
 const VARIABLES = {
-  correo: "el proveedor de correo (RESEND_API_KEY y CORREO_REMITENTE)",
+  correo: "el proveedor de correo (SMTP_USUARIO y SMTP_CLAVE, o RESEND_API_KEY y CORREO_REMITENTE)",
   url_sitio: "la dirección pública del sitio (NEXT_PUBLIC_URL_SITIO)",
 } as const;
 

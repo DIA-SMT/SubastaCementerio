@@ -32,11 +32,36 @@ if (plataforma === "supabase" && !supabase.claveAnonima) {
   throw new Error("Con NEXT_PUBLIC_SUPABASE_URL también hay que definir NEXT_PUBLIC_SUPABASE_ANON_KEY.");
 }
 
-/** Datos del proveedor de correo (Resend), o null si falta RESEND_API_KEY o CORREO_REMITENTE. */
-export function proveedorDeCorreo() {
-  const clave = process.env.RESEND_API_KEY?.trim();
+export type ProveedorDeCorreo =
+  | { tipo: "smtp"; servidor: string; puerto: number; usuario: string; clave: string; remitente: string }
+  | { tipo: "resend"; clave: string; remitente: string };
+
+/**
+ * Por dónde salen los correos, o null si no hay ninguno configurado:
+ *  - smtp: SMTP_USUARIO y SMTP_CLAVE. Por defecto, Gmail (smtp.gmail.com:465) con una contraseña
+ *    de aplicación de la cuenta de Google. SMTP_SERVIDOR y SMTP_PUERTO cambian el servidor.
+ *    CORREO_REMITENTE es opcional: sin ella, el remitente es la misma cuenta.
+ *  - resend: RESEND_API_KEY y CORREO_REMITENTE.
+ * Si están las dos, manda SMTP.
+ */
+export function proveedorDeCorreo(): ProveedorDeCorreo | null {
   const remitente = process.env.CORREO_REMITENTE?.trim();
-  return clave && remitente ? { clave, remitente } : null;
+  const usuario = process.env.SMTP_USUARIO?.trim();
+  // Google muestra la contraseña de aplicación en grupos de 4 separados por espacios.
+  const claveSmtp = process.env.SMTP_CLAVE?.replace(/\s+/g, "");
+  if (usuario && claveSmtp) {
+    const puerto = Number.parseInt(process.env.SMTP_PUERTO ?? "", 10);
+    return {
+      tipo: "smtp",
+      servidor: process.env.SMTP_SERVIDOR?.trim() || "smtp.gmail.com",
+      puerto: Number.isFinite(puerto) && puerto > 0 ? puerto : 465,
+      usuario,
+      clave: claveSmtp,
+      remitente: remitente || `Subasta solidaria <${usuario}>`,
+    };
+  }
+  const clave = process.env.RESEND_API_KEY?.trim();
+  return clave && remitente ? { tipo: "resend", clave, remitente } : null;
 }
 
 /**
@@ -67,7 +92,7 @@ export type FaltaDeConfiguracion = "correo" | "url_sitio" | "cron";
 
 /**
  * Lo que falta configurar fuera del modo local para que los avisos por correo funcionen:
- *  - correo: RESEND_API_KEY o CORREO_REMITENTE. Los avisos quedan pendientes, sin salir.
+ *  - correo: ni SMTP (SMTP_USUARIO y SMTP_CLAVE) ni Resend. Los avisos quedan pendientes, sin salir.
  *  - url_sitio: NEXT_PUBLIC_URL_SITIO falta o apunta a una dirección local. Los avisos quedan
  *    pendientes (los enlaces no abrirían la obra) y los QR no sirven.
  *  - cron: CRON_SECRET. /api/avisos responde 401 y los avisos que fallan no se reintentan.
@@ -84,7 +109,7 @@ export function faltasDeConfiguracion(): FaltaDeConfiguracion[] {
 
 const ADVERTENCIAS: Record<FaltaDeConfiguracion, string> = {
   correo:
-    "Falta RESEND_API_KEY o CORREO_REMITENTE: los avisos por correo quedan pendientes y no se envían hasta configurarlas.",
+    "Falta el proveedor de correo (SMTP_USUARIO y SMTP_CLAVE, o RESEND_API_KEY y CORREO_REMITENTE): los avisos por correo quedan pendientes y no se envían hasta configurarlo.",
   url_sitio:
     "NEXT_PUBLIC_URL_SITIO falta o apunta a una dirección local: los avisos por correo quedan pendientes y los QR no abren la obra.",
   cron: "Falta CRON_SECRET: /api/avisos responde 401 y los avisos que fallan no se reintentan.",
