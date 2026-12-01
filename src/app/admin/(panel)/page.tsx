@@ -546,7 +546,7 @@ async function AvisosCorreo() {
             <ul className="list-disc space-y-1 pl-5">
               {a.faltas.includes("correo") && (
                 <li>
-                  El proveedor de correo (RESEND_API_KEY y CORREO_REMITENTE). Mientras falte, los avisos quedan
+                  El proveedor de correo (SMTP_USUARIO y SMTP_CLAVE, o RESEND_API_KEY y CORREO_REMITENTE). Mientras falte, los avisos quedan
                   pendientes y no se envían.
                 </li>
               )}

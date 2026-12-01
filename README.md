@@ -137,13 +137,20 @@ cambiar alguna, volvé a desplegar: las que empiezan con `NEXT_PUBLIC_` quedan f
 | `SESION_PANEL_SECRETO` | Sí | Firma las sesiones del panel (32 caracteres o más). |
 | `SESSION_SECRET` | Sí | Firma las sesiones de los oferentes y el tope de Migue (32 caracteres o más). |
 | `CRON_SECRET` | Sí | Protege `/api/avisos` (lo usa `avisos.sh`). |
-| `RESEND_API_KEY` y `CORREO_REMITENTE` | Para los avisos | Avisos "te superaron". Sin ellas quedan pendientes y salen cuando se cargan. |
+| `SMTP_USUARIO` y `SMTP_CLAVE` | Para los avisos | Avisos "te superaron" por Gmail: la cuenta y su contraseña de aplicación. Sin proveedor quedan pendientes y salen cuando se carga. |
+| `RESEND_API_KEY` y `CORREO_REMITENTE` | No | La otra opción para los avisos, en lugar de Gmail. |
 | `CIDITUC_HABILITADO`, `CIDITUC_LOGIN_URL`, `CIDITUC_API_URL`, `CIDITUC_CALLBACK_URL` | Sí | Ingreso de oferentes con Cidituc (ver 3.4). |
 | `OPENROUTER_API_KEY` | No | Migue con IA. Sin ella contesta con los atajos y el buscador. |
 
 Los secretos se generan en el servidor (`openssl rand -base64 48`), nunca se copian de otro
-lado. Para el remitente de los correos, el área que administra el DNS tiene que cargar los
-registros SPF y DKIM que indique Resend; sin ellos, los correos caen en spam.
+lado.
+
+Avisos por Gmail: en la cuenta de Google que manda los correos hay que activar la verificación en
+dos pasos y crear una contraseña de aplicación (Cuenta de Google > Seguridad > Contraseñas de
+aplicaciones). Esa clave de 16 letras va en `SMTP_CLAVE`; la cuenta, en `SMTP_USUARIO`. Gmail
+permite unos 500 correos por día (2.000 con Google Workspace). Si en cambio se usa Resend, el área
+que administra el DNS tiene que cargar los registros SPF y DKIM que indique Resend; sin ellos, los
+correos caen en spam.
 
 ### 3.4 Ingreso de oferentes con Cidituc (Ciudadano Digital)
 

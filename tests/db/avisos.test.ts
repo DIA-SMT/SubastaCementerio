@@ -15,6 +15,28 @@ vi.mock("@/lib/db", () => ({
     base.db.transaction(async (tx) => (await tx.query(texto, params ?? [])).rows),
 }));
 
+// Un servidor SMTP falso: guarda las opciones de conexión y los correos, o falla con `falla`.
+const smtp = vi.hoisted(() => ({
+  opciones: [] as Record<string, unknown>[],
+  envios: [] as Record<string, unknown>[],
+  falla: null as null | (Error & { responseCode?: number }),
+}));
+vi.mock("nodemailer", () => ({
+  default: {
+    createTransport: (opciones: Record<string, unknown>) => {
+      smtp.opciones.push(opciones);
+      return {
+        sendMail: async (mensaje: Record<string, unknown>) => {
+          if (smtp.falla) throw smtp.falla;
+          smtp.envios.push(mensaje);
+          return {};
+        },
+        close: () => {},
+      };
+    },
+  },
+}));
+
 type FilaAviso = {
   id: number;
   estado: string;
@@ -87,16 +109,32 @@ async function cerrarEtapa(db: PGlite) {
 // Entorno y módulos del servidor
 // ---------------------------------------------------------------------------
 
-type Entorno = { local: boolean; resend?: boolean; url?: string; cron?: boolean };
+type Entorno = {
+  local: boolean;
+  resend?: boolean;
+  /** Gmail: SMTP_USUARIO y SMTP_CLAVE (y, si se pasa, SMTP_PUERTO y CORREO_REMITENTE). */
+  smtp?: { puerto?: string; remitente?: string };
+  url?: string;
+  cron?: boolean;
+};
 
 /** Vuelve a cargar los módulos con las variables de entorno indicadas. */
-async function cargar({ local, resend = false, url = "https://subasta.smt.gob.ar", cron = true }: Entorno) {
+async function cargar({ local, resend = false, smtp: conSmtp, url = "https://subasta.smt.gob.ar", cron = true }: Entorno) {
   vi.resetModules();
+  delete (globalThis as { __subastaSmtp?: unknown }).__subastaSmtp;
+  smtp.opciones.length = 0;
+  smtp.envios.length = 0;
+  smtp.falla = null;
   vi.stubEnv("DATABASE_URL", local ? "" : "postgresql://prueba@db.invalid:6543/postgres");
   vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", local ? "" : "https://prueba.supabase.co");
   vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", local ? "" : "clave-anonima-de-prueba");
   vi.stubEnv("RESEND_API_KEY", resend ? "re_prueba" : "");
-  vi.stubEnv("CORREO_REMITENTE", resend ? "Subasta <subasta@prueba.test>" : "");
+  vi.stubEnv("CORREO_REMITENTE", resend ? "Subasta <subasta@prueba.test>" : (conSmtp?.remitente ?? ""));
+  vi.stubEnv("SMTP_USUARIO", conSmtp ? "subasta@prueba.test" : "");
+  // Como la muestra Google: en grupos de 4 con espacios.
+  vi.stubEnv("SMTP_CLAVE", conSmtp ? "abcd efgh ijkl mnop" : "");
+  vi.stubEnv("SMTP_SERVIDOR", "");
+  vi.stubEnv("SMTP_PUERTO", conSmtp?.puerto ?? "");
   vi.stubEnv("NEXT_PUBLIC_URL_SITIO", url);
   vi.stubEnv("CRON_SECRET", cron ? "secreto-de-prueba-largo" : "");
   return { ...(await import("@/lib/avisos")), ...(await import("@/lib/correo")) };
@@ -383,7 +421,7 @@ describe("procesarAvisos", () => {
     expect(await procesarAvisos()).toBe(0);
     expect(await procesarAvisos(50)).toBe(0);
     await expect(enviarCorreo({ para: "ana@prueba.test", asunto: "Prueba", texto: "Hola, Ana:" })).rejects.toThrow(
-      "Falta configurar RESEND_API_KEY o CORREO_REMITENTE.",
+      "Falta configurar el proveedor de correo (SMTP o Resend).",
     );
     expect(falso).not.toHaveBeenCalled();
     expect(escrito()).toContain("Avisos por correo: quedan pendientes, sin enviar.");
@@ -431,6 +469,75 @@ describe("procesarAvisos", () => {
 
 // ---------------------------------------------------------------------------
 
+describe("avisos por SMTP (Gmail con contraseña de aplicación)", () => {
+  let plantilla: PGlite;
+  let db: PGlite;
+
+  beforeAll(async () => {
+    plantilla = await baseDePrueba();
+  });
+  beforeEach(async () => {
+    db = (await plantilla.clone()) as PGlite;
+    base.db = db;
+  });
+  afterEach(async () => {
+    await db.close();
+  });
+  afterAll(async () => {
+    await plantilla.close();
+  });
+
+  it("con SMTP_USUARIO y SMTP_CLAVE sale por Gmail, cifrado y sin Resend", async () => {
+    const { avisoId } = await anaSuperada(db);
+    const { procesarAvisos } = await cargar({ local: false, smtp: {} });
+    const { falso } = resendFalso();
+    consola();
+
+    expect(await procesarAvisos()).toBe(1);
+    expect(falso).not.toHaveBeenCalled();
+    expect(smtp.opciones[0]).toMatchObject({
+      host: "smtp.gmail.com",
+      port: 465,
+      secure: true,
+      auth: { user: "subasta@prueba.test", pass: "abcdefghijklmnop" },
+    });
+    expect(smtp.envios).toHaveLength(1);
+    expect(smtp.envios[0]).toMatchObject({ from: "Subasta solidaria <subasta@prueba.test>", to: "ana@prueba.test" });
+    expect(String(smtp.envios[0].subject)).toContain("Superaron tu oferta");
+    expect(await aviso(db, avisoId)).toMatchObject({ estado: "enviado", intentos: 1 });
+  });
+
+  it("con el puerto 587 exige STARTTLS, y respeta CORREO_REMITENTE", async () => {
+    const { enviarCorreo } = await cargar({ local: false, smtp: { puerto: "587", remitente: "Avisos <avisos@prueba.test>" } });
+    await enviarCorreo({ para: "ana@prueba.test", asunto: "Prueba", texto: "Hola" });
+    expect(smtp.opciones[0]).toMatchObject({ port: 587, secure: false, requireTLS: true });
+    expect(smtp.envios[0]).toMatchObject({ from: "Avisos <avisos@prueba.test>" });
+  });
+
+  it("si Gmail rechaza el envío, queda en error sin el correo en el registro", async () => {
+    const { avisoId } = await anaSuperada(db);
+    const { procesarAvisos } = await cargar({ local: false, smtp: {} });
+    smtp.falla = Object.assign(new Error("Invalid login: 535 5.7.8 Username and Password not accepted ana@prueba.test"), {
+      responseCode: 535,
+    });
+    const escrito = consola();
+
+    expect(await procesarAvisos()).toBe(0);
+    const fila = await aviso(db, avisoId);
+    expect(fila).toMatchObject({ estado: "error", intentos: 1 });
+    expect(fila.ultimo_error).toContain("(535)");
+    expect(fila.ultimo_error).not.toContain("ana@prueba.test");
+    expect(escrito()).not.toContain("ana@prueba.test");
+  });
+
+  it("cuenta como proveedor configurado aunque falte CORREO_REMITENTE", async () => {
+    await cargar({ local: false, smtp: {} });
+    expect((await import("@/lib/entorno")).faltasDeConfiguracion()).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
 describe("configuración que falta para los avisos", () => {
   it("en modo local no falta nada; fuera, se informa el correo, la dirección del sitio y el cron", async () => {
     consola();
@@ -446,7 +553,7 @@ describe("configuración que falta para los avisos", () => {
     delete (globalThis as { __subastaEntornoRevisado?: boolean }).__subastaEntornoRevisado;
     const escrito = consola();
     await cargar({ local: false, resend: false, cron: false });
-    expect(escrito()).toContain("Configuración: Falta RESEND_API_KEY o CORREO_REMITENTE");
+    expect(escrito()).toContain("Configuración: Falta el proveedor de correo");
     expect(escrito()).toContain("Configuración: Falta CRON_SECRET");
     expect(escrito()).not.toContain("NEXT_PUBLIC_URL_SITIO");
   });
